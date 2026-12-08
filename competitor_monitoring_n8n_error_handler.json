@@ -1,0 +1,165 @@
+{
+  "name": "Competitor Monitoring - Central Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a230f7d3-39ae-40df-bb7e-caccb2ee402b",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const e=$json; const execution=e.execution ?? {}; const error=e.trigger?.error ?? e.error ?? {}; return [{json:{workflow_id:execution.workflow?.id ?? e.workflow?.id ?? 'unknown',workflow_name:execution.workflow?.name ?? e.workflow?.name ?? 'Competitor Monitoring',execution_id:execution.id ?? e.execution?.id ?? null,last_node:execution.lastNodeExecuted ?? null,error_message:error.message ?? e.message ?? JSON.stringify(error),error_stack:error.stack ?? null,failed_at:new Date().toISOString()}}];"
+      },
+      "id": "454d4b13-11e1-4776-9dd1-32fd598ed827",
+      "name": "Build Error Alert Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_workflow_errors (workflow_id, workflow_name, execution_id, last_node, error_message, error_stack, failed_at) VALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz);",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.workflow_id,$json.workflow_name,$json.execution_id,$json.last_node,$json.error_message,$json.error_stack,$json.failed_at ]) }}"
+        }
+      },
+      "id": "56eefd57-5f8d-4c80-88f4-50d9b30459c8",
+      "name": "Insert Workflow Error Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        500,
+        0
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const j=$('Build Error Alert Payload').first().json; return [{json:{...j,alert_text:`🚨 N8N WORKFLOW ERROR\\nWorkflow: ${j.workflow_name}\\nExecution: ${j.execution_id}\\nLast node: ${j.last_node}\\nError: ${String(j.error_message).slice(0,1200)}\\nTime: ${j.failed_at}`}}];"
+      },
+      "id": "1b9d4df8-904d-4d10-9b48-ee4690bb2032",
+      "name": "Build Admin WhatsApp Error Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.facebook.com/' + $env.WHATSAPP_GRAPH_API_VERSION + '/' + $env.WHATSAPP_PHONE_NUMBER_ID + '/messages' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.WHATSAPP_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {messaging_product:'whatsapp',recipient_type:'individual',to:$env.WHATSAPP_ADMIN_TO || $env.WHATSAPP_TO,type:'text',text:{preview_url:false,body:$json.alert_text}} }}",
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "16f59a0f-bb67-4be4-817b-d9c98c182001",
+      "name": "Send Admin WhatsApp Error Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1020,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Error Alert Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Alert Payload": {
+      "main": [
+        [
+          {
+            "node": "Insert Workflow Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Workflow Error Log": {
+      "main": [
+        [
+          {
+            "node": "Build Admin WhatsApp Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Admin WhatsApp Error Alert": {
+      "main": [
+        [
+          {
+            "node": "Send Admin WhatsApp Error Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none"
+  },
+  "active": false,
+  "versionId": "f5ffbf35-ffdb-4692-b887-abaeda567e43",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

@@ -1,0 +1,2786 @@
+{
+  "name": "Enterprise Competitor Monitoring - Social Listening, Semantic Grouping, Trend Intelligence & WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "1e1353bd-896e-4218-bf02-8b1e306e0bb4",
+      "name": "Daily Schedule - 08:00 WIB",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "7e579145-c909-49b3-8548-6319e64cd9b9",
+      "name": "Manual Run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "competitor-monitoring-ingest",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "18c0821c-2ff4-4123-8c7a-b988b2967994",
+      "name": "Public Social Data Ingestion Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        360
+      ],
+      "webhookId": "267295e3-df7c-4bea-957f-f709e0e90e81"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.first()?.json ?? {};\nconst payload = input.body ?? input;\nconst directPosts = Array.isArray(payload.posts) ? payload.posts : (Array.isArray(payload.data) ? payload.data : null);\nconst now = new Date();\nconst from = payload.period_start ? new Date(payload.period_start) : new Date(now.getTime() - 24*60*60*1000);\nconst to = payload.period_end ? new Date(payload.period_end) : now;\nconst executionId = `cm-${now.toISOString().replace(/[-:.TZ]/g,'').slice(0,14)}-${Math.random().toString(36).slice(2,8)}`;\nreturn [{json:{\n  execution_id: executionId,\n  ingestion_mode: directPosts ? 'direct' : 'scrape',\n  started_at: now.toISOString(),\n  period_start: from.toISOString(),\n  period_end: to.toISOString(),\n  monitoring_period_label: `${from.toISOString()} s.d. ${to.toISOString()}`,\n  source_payload: payload,\n  direct_posts: directPosts,\n  monitored_competitors: ['XL','AXIS','IM3','Tri','Smartfren','Indosat'],\n  own_brands: ['by.U','Telkomsel','Kartu Halo','simPATI'],\n  categories: ['Network / Signal','Pricing / Package','Quota','Billing','Product / Service','Subscription / Activation','Application / Digital Service','Customer Service','SIM Card','Promo','Others'],\n  trend_lookback_days: 90,\n  confidence_threshold: 0.80\n}}];"
+      },
+      "id": "9487f8f8-94e8-46cd-a361-3c0068ffeeb5",
+      "name": "Build Execution Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_executions (execution_id, ingestion_mode, status, period_start, period_end, started_at) VALUES ($1,$2,'RUNNING',$3::timestamptz,$4::timestamptz,now()) ON CONFLICT (execution_id) DO UPDATE SET status='RUNNING' RETURNING execution_id;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.execution_id, $('Build Execution Context').first().json.ingestion_mode, $('Build Execution Context').first().json.period_start, $('Build Execution Context').first().json.period_end ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "0ea39db8-53c4-4687-8fde-893b92846f9e",
+      "name": "Insert Execution Started",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        520,
+        160
+      ],
+      "onError": "stopWorkflow",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:$('Build Execution Context').first().json}];"
+      },
+      "id": "01887f21-e86d-4726-9476-9cc51ea1e389",
+      "name": "Restore Execution Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cfebb048-300e-4e83-ae3c-c9ab2628747f",
+              "leftValue": "={{ $json.ingestion_mode === 'direct' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "547d2039-2d0c-467c-a4f9-6cdaa56b6ce9",
+      "name": "Direct Ingestion?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const ctx = $('Build Execution Context').first().json;\nconst posts = ctx.direct_posts ?? [];\nif (!posts.length) return [{json:{platform:'CONTROL',post_id:'RUN_CONTROL',post_content:'__RUN_CONTROL__',_source:'empty-input'}}];\nreturn posts.map((post, index) => ({json:{...post, _execution_id:ctx.execution_id, _source:'webhook', _source_index:index}}));"
+      },
+      "id": "e58a9396-48c3-4194-882b-774253ed579c",
+      "name": "Explode Direct Input Posts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1210,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const ctx = $('Build Execution Context').first().json;\nconst brands = [\n  {brand:'XL',terms:['XL Indonesia','XL Axiata','XL internet']},\n  {brand:'AXIS',terms:['AXIS Indonesia','paket AXIS','jaringan AXIS']},\n  {brand:'IM3',terms:['IM3 Indosat','IM3 internet','paket IM3']},\n  {brand:'Tri',terms:['Tri Indonesia','3 Indonesia','paket Tri']},\n  {brand:'Smartfren',terms:['Smartfren','paket Smartfren','jaringan Smartfren']},\n  {brand:'Indosat',terms:['Indosat Ooredoo Hutchison','Indosat internet','layanan Indosat']}\n];\nconst platforms = ['Threads','X','Instagram','TikTok','Facebook'];\nconst searchTerms = brands.flatMap(b=>b.terms);\nreturn [{json:{\n  ...ctx,\n  apify_input:{\n    searchTerms,\n    brands:brands.map(b=>b.brand),\n    platforms,\n    startDate:ctx.period_start,\n    endDate:ctx.period_end,\n    maxItems:500,\n    includeReplies:true,\n    sort:'newest'\n  }\n}}];"
+      },
+      "id": "9b4ae394-9307-48de-9a31-3fd1ca2834bc",
+      "name": "Build Apify Search Matrix",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1210,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://api.apify.com/v2/acts/' + $env.APIFY_ACTOR_ID + '/runs?waitForFinish=60' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.apify_input }}"
+      },
+      "id": "03641be0-a3af-42ab-8b1a-ecd18879d9c0",
+      "name": "Start Apify Actor - Async",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1450,
+        260
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $json.data ?? $json;\nconst ctx = $('Build Execution Context').first().json;\nreturn [{json:{execution_id:ctx.execution_id,apify_run_id:r.id,apify_status:r.status ?? 'RUNNING',default_dataset_id:r.defaultDatasetId ?? null,poll_count:0,apify_run:r}}];"
+      },
+      "id": "696d7bc8-cb5d-4121-8b8f-d3835ed83750",
+      "name": "Initialize Apify Poll State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1690,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.apify.com/v2/actor-runs/' + $json.apify_run_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "c7eeda3b-d8a2-49ac-9ed8-c66d7764b205",
+      "name": "Get Apify Run Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        260
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const r = $json.data ?? $json;\nconst init = $('Initialize Apify Poll State').first().json;\nconst pollCount = $runIndex + 1;\nconst status = r.status ?? init.apify_status;\nreturn [{json:{...init,apify_status:status,default_dataset_id:r.defaultDatasetId ?? init.default_dataset_id,poll_count:pollCount,is_terminal:['SUCCEEDED','FAILED','ABORTED','TIMED-OUT'].includes(status),is_success:status==='SUCCEEDED',apify_run:r}}];"
+      },
+      "id": "4015323a-b60c-4297-8476-beab3507708c",
+      "name": "Normalize Apify Run Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1f1540c5-3b0b-447a-b300-d8c5470ee525",
+              "leftValue": "={{ $json.is_terminal }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c9af8149-14d1-4ce9-b6d7-83b4c59484d9",
+      "name": "Apify Run Terminal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3a4fe0cf-b06c-4620-9bb6-68f275fd4d56",
+              "leftValue": "={{ $json.is_success }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "42c86b68-5916-4ee2-93f0-a8e2269749bd",
+      "name": "Apify Run Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2630,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b0b2f894-0f84-4216-8877-10de8b6561ca",
+              "leftValue": "={{ $json.poll_count >= 18 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6f7862cc-c408-40fb-add3-f37acdc0cd14",
+      "name": "Apify Poll Limit Reached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2630,
+        390
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 15,
+        "unit": "seconds"
+      },
+      "id": "f6902b69-49b6-4df0-86a6-795cb1038aba",
+      "name": "Wait 15 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2860,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.apify.com/v2/datasets/' + $json.default_dataset_id + '/items?clean=true&format=json&limit=5000' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.APIFY_API_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "8eee3480-1a93-46c1-946f-11f08a5219b8",
+      "name": "Fetch Apify Dataset Items",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const ctx = $('Build Execution Context').first().json;\nconst incoming = $input.all().map(i=>i.json);\nconst flattened = [];\nfor (const row of incoming) {\n  const arr = Array.isArray(row.posts) ? row.posts : (Array.isArray(row.items) ? row.items : null);\n  if (arr) flattened.push(...arr);\n  else flattened.push(row);\n}\nfunction first(...values){ return values.find(v=>v!==undefined && v!==null && v!==''); }\nfunction num(v){ const n=Number(v ?? 0); return Number.isFinite(n) && n>=0 ? Math.floor(n) : 0; }\nfunction stableHash(str){ let h=2166136261; for(let i=0;i<str.length;i++){h^=str.charCodeAt(i);h=Math.imul(h,16777619);} return (h>>>0).toString(16).padStart(8,'0'); }\nconst resultItems=flattened.map((p,idx)=>{\n  const content=String(first(p.post_content,p.text,p.content,p.caption,p.fullText,p.description,'')).trim();\n  const platform=String(first(p.platform,p.source,p.network,p.socialNetwork,'unknown')).trim();\n  const postUrl=String(first(p.post_url,p.url,p.permalink,p.link,'')).trim();\n  const postDateRaw=first(p.post_date,p.postDate,p.createdAt,p.created_at,p.timestamp,p.date,ctx.period_end);\n  const postDate=new Date(postDateRaw);\n  const creator=String(first(p.creator,p.username,p.author,p.authorName,p.handle,'unknown')).trim();\n  const postId=String(first(p.post_id,p.postId,p.id,p.tweet_id,p.shortcode,postUrl.split('/').filter(Boolean).pop(),stableHash(platform+'|'+creator+'|'+content+'|'+postDateRaw)));\n  const normalized={\n    execution_id:ctx.execution_id, post_key:platform.toLowerCase()+'::'+postId, platform, post_id:postId,\n    post_date:Number.isNaN(postDate.getTime())?ctx.period_end:postDate.toISOString(), post_content:content,\n    post_url:postUrl, creator, brand_hint:String(first(p.brand,p.brand_name,p.competitor_brand,'')),\n    likes:num(first(p.likes,p.likeCount,p.like_count)), replies:num(first(p.replies,p.comments,p.commentCount,p.replyCount)),\n    reposts:num(first(p.reposts,p.retweetCount,p.retweet_count)), shares:num(first(p.shares,p.shareCount,p.share_count)),\n    quotes:num(first(p.quotes,p.quoteCount,p.quote_count)), views:num(first(p.views,p.viewCount,p.view_count)),\n    followers:num(first(p.followers,p.followerCount,p.followers_count)),\n    raw_payload:p, source: p._source ?? 'apify', source_index:idx\n  };\n  normalized.is_valid=Boolean(normalized.post_content && normalized.platform && normalized.post_content.length>=3);\n  normalized.validation_error=normalized.is_valid ? null : (!normalized.post_content?'empty post content':!normalized.platform?'missing platform':'content too short');\n  return {json:normalized};\n});\nresultItems.push({json:{execution_id:ctx.execution_id,post_key:'control::RUN_CONTROL',platform:'CONTROL',post_id:'RUN_CONTROL',post_date:ctx.period_end,post_content:'__RUN_CONTROL__',post_url:'',creator:'system',brand_hint:'',likes:0,replies:0,reposts:0,shares:0,quotes:0,views:0,followers:0,raw_payload:{_control:true},source:'control',source_index:-1,is_valid:true,is_control_record:true,validation_error:null}});\nreturn resultItems;"
+      },
+      "id": "7fe06bc7-f049-4d2b-b363-2fbda7954ff8",
+      "name": "Normalize Canonical Post Schema",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3120,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5ed9b681-8aa2-4c05-a004-3adb156b5bda",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a8378a04-4ac5-442e-9fb8-5d3436708e6e",
+      "name": "Post Schema Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3370,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_data_quality_events (execution_id, post_key, source_platform, validation_error, raw_payload, created_at) VALUES ($1,$2,$3,$4,$5::jsonb,now());",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.execution_id, $json.post_key, $json.platform, $json.validation_error, JSON.stringify($json.raw_payload ?? {}) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "cb99f486-0eff-425b-af4f-0d5c0305a91d",
+      "name": "Log Data Quality Exception",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3610,
+        370
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "batchSize": 20,
+        "options": {}
+      },
+      "id": "b5c245b6-62a8-4caf-8f5b-55aacd3b3e4e",
+      "name": "Loop Over Posts",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        3610,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_raw_posts (post_key, platform, post_id, post_url, creator, post_date, post_content, brand_hint, likes, replies, reposts, shares, quotes, views, followers, raw_payload, execution_id, classification_status, updated_at)\nSELECT $1,$2,$3,$4,$5,$6::timestamptz,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,'RAW_INGESTED',now() WHERE $2 <> 'CONTROL'\nON CONFLICT (post_key) DO UPDATE SET post_url=EXCLUDED.post_url, post_content=EXCLUDED.post_content, likes=GREATEST(cm_raw_posts.likes,EXCLUDED.likes), replies=GREATEST(cm_raw_posts.replies,EXCLUDED.replies), reposts=GREATEST(cm_raw_posts.reposts,EXCLUDED.reposts), shares=GREATEST(cm_raw_posts.shares,EXCLUDED.shares), quotes=GREATEST(cm_raw_posts.quotes,EXCLUDED.quotes), views=GREATEST(cm_raw_posts.views,EXCLUDED.views), raw_payload=EXCLUDED.raw_payload, execution_id=EXCLUDED.execution_id, updated_at=now()\nRETURNING post_key;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Loop Over Posts').item.json.post_key, $('Loop Over Posts').item.json.platform, $('Loop Over Posts').item.json.post_id, $('Loop Over Posts').item.json.post_url, $('Loop Over Posts').item.json.creator, $('Loop Over Posts').item.json.post_date, $('Loop Over Posts').item.json.post_content, $('Loop Over Posts').item.json.brand_hint, $('Loop Over Posts').item.json.likes, $('Loop Over Posts').item.json.replies, $('Loop Over Posts').item.json.reposts, $('Loop Over Posts').item.json.shares, $('Loop Over Posts').item.json.quotes, $('Loop Over Posts').item.json.views, $('Loop Over Posts').item.json.followers, JSON.stringify($('Loop Over Posts').item.json.raw_payload ?? {}), $('Loop Over Posts').item.json.execution_id ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "aa9de595-ab1c-475f-a02a-4ca9477e8a4f",
+      "name": "Upsert Raw Post + Deduplicate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3850,
+        80
+      ],
+      "onError": "stopWorkflow",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:$('Loop Over Posts').item.json};"
+      },
+      "id": "cfdaa0a3-d914-4876-bdcc-fcfe266eae08",
+      "name": "Restore Raw Post Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4090,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$json; const text=(String(j.brand_hint||'')+' '+String(j.post_content||'')).toLowerCase();\nconst rules=[\n {brand:'AXIS',patterns:[/\\baxis\\b/]},\n {brand:'XL',patterns:[/\\bxl\\s*axiata\\b/,/\\bxl\\s*prioritas\\b/,/\\bxl\\s*home\\b/,/\\bxl\\b/]},\n {brand:'IM3',patterns:[/\\bim3\\b/,/im3\\s*ooredoo/]},\n {brand:'Tri',patterns:[/\\btri\\s*indonesia\\b/,/\\bprovider\\s*3\\b/,/\\bkartu\\s*3\\b/,/\\bthree\\s*indonesia\\b/,/\\b3\\s*indonesia\\b/]},\n {brand:'Smartfren',patterns:[/\\bsmartfren\\b/]},\n {brand:'Indosat',patterns:[/\\bindosat\\b/,/\\bindosat\\s*ooredoo\\b/]}\n];\nlet brand=null;\nconst hint=String(j.brand_hint||'').toLowerCase();\nif(hint){ for(const r of rules){ if(r.patterns.some(p=>p.test(hint))){brand=r.brand;break;} } }\nif(!brand){ for(const r of rules){ if(r.patterns.some(p=>p.test(text))){brand=r.brand;break;} } }\nreturn {json:{...j,is_competitor:Boolean(brand),competitor_brand:brand,brand_classification_method:brand?'keyword_rule':'not_detected',brand_classification_confidence:brand?0.95:0.1}};"
+      },
+      "id": "9d7f2897-bf6c-4a9c-aae3-94a42519565f",
+      "name": "Rule-Based Competitor Brand Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4330,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "adc4e41e-f231-4a05-b6e5-204db2709e29",
+              "leftValue": "={{ $json.is_competitor }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f5f8cae0-1ff4-42e5-b7cd-bec1a14aafc6",
+      "name": "Is Competitor Complaint Scope?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4570,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_exclusions (execution_id, post_key, exclusion_stage, exclusion_reason, post_payload, created_at) SELECT $1,$2,'BRAND_SCOPE','No monitored competitor brand detected',$3::jsonb,now() WHERE $2 NOT LIKE 'control::RUN_CONTROL%' ON CONFLICT DO NOTHING; UPDATE cm_raw_posts SET classification_status='EXCLUDED_NON_COMPETITOR', updated_at=now() WHERE post_key=$2;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.execution_id, $json.post_key, JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "a4922f7a-a0dc-4b20-9af6-bb6e0dc2d9c0",
+      "name": "Log Excluded - Non Competitor",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4810,
+        260
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0, response_format: { type: 'json_schema', json_schema: { name: 'complaint_gate', strict: true, schema: {\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"is_complaint\":{\"type\":\"boolean\"},\"exclusion_reason\":{\"type\":\"string\"},\"complaint_confidence\":{\"type\":\"number\"},\"complaint_evidence\":{\"type\":\"string\"},\"is_customer_voice\":{\"type\":\"boolean\"},\"target_brand_confirmed\":{\"type\":\"boolean\"}},\"required\":[\"is_complaint\",\"exclusion_reason\",\"complaint_confidence\",\"complaint_evidence\",\"is_customer_voice\",\"target_brand_confirmed\"]} } }, messages: [ { role:'system', content:'Anda adalah analis social listening telekomunikasi Indonesia. Tentukan apakah teks ini merupakan keluhan/complaint pelanggan terhadap brand kompetitor yang telah ditentukan. Bukan complaint: pertanyaan, permintaan informasi, pujian, promosi, konten berita tanpa keluhan pelanggan, konten tidak relevan, atau sekadar menyebut brand. Complaint harus mengandung pengalaman/ketidakpuasan/masalah yang dialami atau diklaim pelanggan. Jangan mengarang bukti. Kembalikan JSON sesuai schema.' }, { role:'user', content:'Brand terdeteksi: '+$json.competitor_brand+'\\nPlatform: '+$json.platform+'\\nPost: '+$json.post_content } ] } }}"
+      },
+      "id": "71a02fd6-1238-42cd-bf4d-d1332688ba14",
+      "name": "AI Stage 1 - Complaint Gate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4810,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source=$('Rule-Based Competitor Brand Classification').item.json;\nconst raw=$json.choices?.[0]?.message?.content ?? $json.output_text ?? $json.content ?? '{}';\nlet a; try{a=typeof raw==='string'?JSON.parse(raw):raw;}catch(e){a={is_complaint:false,exclusion_reason:'AI response invalid JSON',complaint_confidence:0,complaint_evidence:'',is_customer_voice:false,target_brand_confirmed:false};}\nreturn {json:{...source,...a,is_complaint:Boolean(a.is_complaint && a.is_customer_voice && a.target_brand_confirmed),complaint_gate_model:$json.model ?? null}};"
+      },
+      "id": "1623666b-9ef7-4090-b2f2-d14960945c80",
+      "name": "Parse Complaint Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5050,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "019b8878-16a7-4286-a99a-d01bf3e9df80",
+              "leftValue": "={{ $json.is_complaint }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a331c96e-2bdf-47d8-8fe3-c12de1fe0333",
+      "name": "Is Customer Complaint?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5290,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_exclusions (execution_id, post_key, exclusion_stage, exclusion_reason, post_payload, created_at) VALUES ($1,$2,'COMPLAINT_GATE',$3,$4::jsonb,now()) ON CONFLICT DO NOTHING; UPDATE cm_raw_posts SET classification_status='EXCLUDED_NON_COMPLAINT', updated_at=now() WHERE post_key=$2;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.execution_id, $json.post_key, $json.exclusion_reason || 'Not a customer complaint', JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "2939bb7c-dc65-4689-a561-2b33575a54b8",
+      "name": "Log Excluded - Non Complaint",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        5530,
+        260
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$json;\nreturn {json:{...j, detail_prompt_context:{\n  brand:j.competitor_brand, platform:j.platform, post_date:j.post_date, content:j.post_content,\n  reviewer_notes:j.review_notes ?? '', manual_review_override:Boolean(j.review_override)\n}}};"
+      },
+      "id": "87cb6810-9d5c-4a91-a472-c7829b96cee6",
+      "name": "Build Detailed Classification Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5530,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0, response_format: { type: 'json_schema', json_schema: { name: 'competitor_complaint_analysis', strict: true, schema: {\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"category\":{\"type\":\"string\",\"enum\":[\"Network / Signal\",\"Pricing / Package\",\"Quota\",\"Billing\",\"Product / Service\",\"Subscription / Activation\",\"Application / Digital Service\",\"Customer Service\",\"SIM Card\",\"Promo\",\"Others\"]},\"specific_issue\":{\"type\":\"string\"},\"normalized_issue_key\":{\"type\":\"string\"},\"complaint_summary\":{\"type\":\"string\"},\"customer_impact\":{\"type\":\"string\"},\"customer_pain_point\":{\"type\":\"string\"},\"competitor_weakness\":{\"type\":\"string\"},\"impact_level\":{\"type\":\"string\",\"enum\":[\"Low\",\"Medium\",\"High\",\"Critical\"]},\"classification_confidence\":{\"type\":\"number\"},\"evidence_excerpt\":{\"type\":\"string\"},\"service_stage\":{\"type\":\"string\",\"enum\":[\"Awareness\",\"Purchase\",\"Activation\",\"Usage\",\"Billing\",\"Support\",\"Retention\",\"Unknown\"]}},\"required\":[\"category\",\"specific_issue\",\"normalized_issue_key\",\"complaint_summary\",\"customer_impact\",\"customer_pain_point\",\"competitor_weakness\",\"impact_level\",\"classification_confidence\",\"evidence_excerpt\",\"service_stage\"]} } }, messages: [ { role:'system', content:'Anda analis VOC industri telekomunikasi. Analisis hanya berdasarkan bukti teks. Klasifikasikan keluhan ke salah satu kategori flowchart: Network / Signal, Pricing / Package, Quota, Billing, Product / Service, Subscription / Activation, Application / Digital Service, Customer Service, SIM Card, Promo, Others. Tentukan specific issue secara spesifik, normalized_issue_key yang stabil untuk grouping lintas post, complaint summary, customer impact, customer pain point, competitor weakness, impact_level dan service_stage. Jangan menambahkan asumsi fitur/produk yang tidak tertulis. Confidence 0-1. Isi evidence_excerpt dengan kutipan pendek dari post. Output JSON sesuai schema.' }, { role:'user', content:'Brand: '+$json.competitor_brand+'\\nPlatform: '+$json.platform+'\\nTanggal: '+$json.post_date+'\\nPost: '+$json.post_content+'\\nCatatan reviewer: '+($json.review_notes || 'Tidak ada') } ] } }}"
+      },
+      "id": "25b5d653-c6f4-40cb-8b96-24b7fed9b64b",
+      "name": "AI Stage 2 - Complaint Taxonomy & Customer Impact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5770,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source=$('Build Detailed Classification Prompt').item.json;\nconst raw=$json.choices?.[0]?.message?.content ?? $json.output_text ?? $json.content ?? '{}';\nlet a; try{a=typeof raw==='string'?JSON.parse(raw):raw;}catch(e){a={};}\nconst allowed=['Network / Signal','Pricing / Package','Quota','Billing','Product / Service','Subscription / Activation','Application / Digital Service','Customer Service','SIM Card','Promo','Others'];\nconst valid=allowed.includes(a.category) && String(a.specific_issue||'').length>2 && String(a.normalized_issue_key||'').length>2;\nlet confidence=Math.max(0,Math.min(1,Number(a.classification_confidence)||0));\nif(source.review_override) confidence=Math.max(confidence,0.96);\nreturn {json:{...source,...a,category:allowed.includes(a.category)?a.category:'Others',classification_confidence:confidence,classification_valid:valid,review_override:Boolean(source.review_override),review_status:source.review_override?'APPROVED_BY_REVIEWER':'AUTO_CLASSIFIED'}};"
+      },
+      "id": "a78d624b-7250-45bd-8d17-e7823126bccb",
+      "name": "Parse & Validate Detailed Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6010,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8d2013d9-ba3f-4c15-a5f9-f1de3e773541",
+              "leftValue": "={{ $json.classification_confidence >= 0.80 && $json.classification_valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "608d095e-9633-4922-bec6-9e3682580c86",
+      "name": "Confidence Meets Auto Processing Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6250,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_manual_review_queue (post_key, execution_id, confidence, review_reason, status, candidate_payload, created_at) VALUES ($1,$2,$3,$4,'PENDING',$5::jsonb,now()) ON CONFLICT (post_key) DO UPDATE SET confidence=EXCLUDED.confidence, review_reason=EXCLUDED.review_reason, status='PENDING', candidate_payload=EXCLUDED.candidate_payload, updated_at=now();",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.post_key, $json.execution_id, $json.classification_confidence, $json.classification_valid ? 'Confidence below threshold' : 'AI classification failed validation', JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "4d9fc7f9-e31c-4fd2-9f56-91f0e5406245",
+      "name": "Save Low Confidence to Manual Review Queue",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        6490,
+        270
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$json;\nconst total=Number(j.likes||0)+Number(j.replies||0)+Number(j.reposts||0)+Number(j.shares||0)+Number(j.quotes||0);\nconst views=Number(j.views||0);\nconst engagementRate=views>0?(total/views)*100:null;\nconst impactMap={Low:20,Medium:45,High:75,Critical:100};\nreturn {json:{...j,total_interactions:total,engagement_rate_pct:engagementRate,engagement_per_1k_views:views>0?(total/views)*1000:null,impact_numeric:impactMap[j.impact_level]||40,engagement_band:total>=1000?'VIRAL':total>=250?'HIGH':total>=50?'MEDIUM':'LOW'}};"
+      },
+      "id": "0d655d82-d442-455c-85e2-ec1665f14ee8",
+      "name": "Calculate Engagement & Customer Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6490,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small', input: $json.competitor_brand + ' | ' + $json.category + ' | ' + $json.normalized_issue_key + ' | ' + $json.specific_issue + ' | ' + $json.customer_pain_point } }}"
+      },
+      "id": "64e080c8-1965-4374-89f4-4c69dba151ad",
+      "name": "OpenAI Semantic Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        6730,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const source=$('Calculate Engagement & Customer Metrics').item.json;\nconst embedding=$json.data?.[0]?.embedding ?? $json.embedding ?? [];\nconst valid=Array.isArray(embedding) && embedding.length===1536;\nreturn {json:{...source,embedding,embedding_valid:valid,embedding_error:valid?null:'Embedding invalid: expected 1536 dimensions.',embedding_vector_literal:valid?'['+embedding.join(',')+']':null}};"
+      },
+      "id": "21349781-28e2-4c11-a8f0-39334f6bb242",
+      "name": "Parse Embedding & Restore Complaint Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6970,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_posts (post_key, execution_id, platform, post_id, post_url, creator, post_date, post_content, competitor_brand, category, specific_issue, normalized_issue_key, complaint_summary, customer_impact, customer_pain_point, competitor_weakness, impact_level, classification_confidence, service_stage, evidence_excerpt, likes, replies, reposts, shares, quotes, views, followers, total_interactions, engagement_rate_pct, engagement_band, embedding, raw_payload, created_at)\nVALUES ($1,$2,$3,$4,$5,$6,$7::timestamptz,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31::vector,$32::jsonb,now())\nON CONFLICT (post_key) DO UPDATE SET execution_id=EXCLUDED.execution_id, post_content=EXCLUDED.post_content, category=EXCLUDED.category, specific_issue=EXCLUDED.specific_issue, normalized_issue_key=EXCLUDED.normalized_issue_key, customer_impact=EXCLUDED.customer_impact, customer_pain_point=EXCLUDED.customer_pain_point, competitor_weakness=EXCLUDED.competitor_weakness, impact_level=EXCLUDED.impact_level, classification_confidence=EXCLUDED.classification_confidence, total_interactions=EXCLUDED.total_interactions, engagement_rate_pct=EXCLUDED.engagement_rate_pct, embedding=EXCLUDED.embedding\nRETURNING post_key; UPDATE cm_raw_posts SET classification_status='CLASSIFIED_COMPLAINT', updated_at=now() WHERE post_key=$1; UPDATE cm_manual_review_queue SET status='APPROVED_PROCESSED', updated_at=now() WHERE post_key=$1 AND status='IN_PROGRESS';",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.post_key,$json.execution_id,$json.platform,$json.post_id,$json.post_url,$json.creator,$json.post_date,$json.post_content,$json.competitor_brand,$json.category,$json.specific_issue,$json.normalized_issue_key,$json.complaint_summary,$json.customer_impact,$json.customer_pain_point,$json.competitor_weakness,$json.impact_level,$json.classification_confidence,$json.service_stage,$json.evidence_excerpt,$json.likes,$json.replies,$json.reposts,$json.shares,$json.quotes,$json.views,$json.followers,$json.total_interactions,$json.engagement_rate_pct,$json.engagement_band,$json.embedding_vector_literal,JSON.stringify($json.raw_payload ?? {}) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "0f5050da-08ac-4331-ad0d-531c4adc5257",
+      "name": "Persist Classified Complaint",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7210,
+        80
+      ],
+      "onError": "stopWorkflow",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM cm_assign_issue_group($1,$2,$3,$4,$5,$6::vector);",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Parse Embedding & Restore Complaint Context').item.json.post_key, $('Parse Embedding & Restore Complaint Context').item.json.competitor_brand, $('Parse Embedding & Restore Complaint Context').item.json.category, $('Parse Embedding & Restore Complaint Context').item.json.normalized_issue_key, $('Parse Embedding & Restore Complaint Context').item.json.specific_issue, $('Parse Embedding & Restore Complaint Context').item.json.embedding_vector_literal ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "6f7a808f-032f-4b88-8e87-2ffc0c017bfd",
+      "name": "Assign Semantic Issue Group - pgvector",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7450,
+        80
+      ],
+      "onError": "stopWorkflow",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const post=$('Parse Embedding & Restore Complaint Context').item.json;\nreturn {json:{...post,group_id:$json.group_id ?? null,semantic_distance:$json.similarity_distance ?? $json.distance ?? null,new_semantic_group:Boolean($json.created_new)}};"
+      },
+      "id": "1adf8f6d-df14-4a47-8320-21f62b518b48",
+      "name": "Restore Semantic Group Assignment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7690,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:{continue:true}}];"
+      },
+      "id": "dca37517-cd39-4d81-89aa-2f6b537bf6b4",
+      "name": "Continue Post Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7930,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH active_groups AS (\n SELECT p.group_id, p.competitor_brand, p.category, p.normalized_issue_key,\n        MAX(ig.group_label) AS specific_issue,\n        COUNT(*) FILTER (WHERE p.post_date >= $1::timestamptz AND p.post_date < $2::timestamptz)::int AS complaint_count_24h,\n        COUNT(*) FILTER (WHERE p.post_date >= $2::timestamptz-interval '7 days' AND p.post_date < $2::timestamptz)::int AS complaints_7d,\n        COUNT(*) FILTER (WHERE p.post_date >= $2::timestamptz-interval '14 days' AND p.post_date < $2::timestamptz-interval '7 days')::int AS complaints_prev_7d,\n        COUNT(*) FILTER (WHERE p.post_date >= $2::timestamptz-interval '30 days' AND p.post_date < $2::timestamptz)::int AS complaints_30d,\n        COUNT(*) FILTER (WHERE p.post_date >= $2::timestamptz-interval '60 days' AND p.post_date < $2::timestamptz-interval '30 days')::int AS complaints_prev_30d,\n        SUM(p.total_interactions) FILTER (WHERE p.post_date >= $1::timestamptz AND p.post_date < $2::timestamptz)::bigint AS interactions_24h,\n        SUM(p.views) FILTER (WHERE p.post_date >= $1::timestamptz AND p.post_date < $2::timestamptz)::bigint AS views_24h,\n        COUNT(DISTINCT p.platform) FILTER (WHERE p.post_date >= $1::timestamptz AND p.post_date < $2::timestamptz)::int AS platform_count_24h,\n        ARRAY_AGG(DISTINCT p.platform) FILTER (WHERE p.post_date >= $1::timestamptz AND p.post_date < $2::timestamptz) AS platforms_24h,\n        MIN(p.post_date) AS first_seen, MAX(p.post_date) AS last_seen,\n        (ARRAY_AGG(p.impact_level ORDER BY CASE p.impact_level WHEN 'Critical' THEN 4 WHEN 'High' THEN 3 WHEN 'Medium' THEN 2 ELSE 1 END DESC))[1] AS max_impact_level,\n        AVG(p.classification_confidence)::numeric(5,3) AS avg_confidence,\n        (ARRAY_AGG(p.customer_impact ORDER BY p.post_date DESC) FILTER (WHERE p.customer_impact IS NOT NULL))[1:5] AS customer_impacts,\n        (ARRAY_AGG(p.customer_pain_point ORDER BY p.post_date DESC) FILTER (WHERE p.customer_pain_point IS NOT NULL))[1:5] AS pain_points,\n        (ARRAY_AGG(p.competitor_weakness ORDER BY p.post_date DESC) FILTER (WHERE p.competitor_weakness IS NOT NULL))[1:5] AS weaknesses,\n        (ARRAY_AGG(p.post_url ORDER BY p.total_interactions DESC) FILTER (WHERE p.post_url IS NOT NULL))[1:5] AS sample_urls\n FROM cm_posts p\n JOIN cm_issue_groups ig ON ig.group_id=p.group_id\n WHERE p.post_date >= $2::timestamptz-interval '90 days' AND p.post_date < $2::timestamptz\n GROUP BY p.group_id,p.competitor_brand,p.category,p.normalized_issue_key,ig.group_label\n HAVING COUNT(*) FILTER (WHERE p.post_date >= $1::timestamptz AND p.post_date < $2::timestamptz) > 0\n), daily AS (\n SELECT group_id, date_trunc('day',post_date)::date AS day, COUNT(*)::int AS complaint_count\n FROM cm_posts WHERE post_date >= $2::timestamptz-interval '90 days' AND post_date < $2::timestamptz\n GROUP BY group_id,date_trunc('day',post_date)::date\n)\nSELECT\n COALESCE((SELECT jsonb_agg(to_jsonb(g) ORDER BY g.interactions_24h DESC NULLS LAST) FROM active_groups g),'[]'::jsonb) AS groups,\n COALESCE((SELECT jsonb_agg(to_jsonb(d) ORDER BY d.day) FROM daily d),'[]'::jsonb) AS daily_trend,\n (SELECT COUNT(*)::int FROM cm_posts WHERE post_date >= $1::timestamptz AND post_date < $2::timestamptz) AS accepted_complaints_24h,\n (SELECT COUNT(DISTINCT competitor_brand)::int FROM cm_posts WHERE post_date >= $1::timestamptz AND post_date < $2::timestamptz) AS competitors_in_scope,\n (SELECT COUNT(DISTINCT platform)::int FROM cm_posts WHERE post_date >= $1::timestamptz AND post_date < $2::timestamptz) AS platforms_observed;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.period_start, $('Build Execution Context').first().json.period_end ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "0515ff5e-a09a-47d3-a218-db30cec73c73",
+      "name": "Read Group Aggregates & 90-Day History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        8170,
+        80
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const row=$input.first()?.json ?? {};\nfunction arr(v){if(Array.isArray(v))return v;if(typeof v==='string'){try{return JSON.parse(v)}catch(e){return []}}return [];}\nconst groups=arr(row.groups), daily=arr(row.daily_trend);\nconst impactWeight={Low:20,Medium:45,High:75,Critical:100};\nconst enriched=groups.map(g=>{\n const c24=Number(g.complaint_count_24h||0), c7=Number(g.complaints_7d||0), p7=Number(g.complaints_prev_7d||0), c30=Number(g.complaints_30d||0), p30=Number(g.complaints_prev_30d||0);\n const growth7=p7===0?(c7>0?100:0):((c7-p7)/p7)*100;\n const growth30=p30===0?(c30>0?100:0):((c30-p30)/p30)*100;\n const series=daily.filter(x=>String(x.group_id)===String(g.group_id));\n const weeks=new Set(series.filter(x=>Number(x.complaint_count)>0).map(x=>{const d=new Date(x.day); const t=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())); t.setUTCDate(t.getUTCDate()-((t.getUTCDay()+6)%7)); return t.toISOString().slice(0,10);}));\n const recurring=weeks.size>=2;\n const emerging=c7>0 && p7===0 && c30<=c7;\n const increasing=(growth7>=50 && c7>=3)||(growth30>=50 && c30>=5);\n const interactions=Number(g.interactions_24h||0);\n const engagementScore=Math.min(100,Math.log10(interactions+1)*22);\n const volumeScore=Math.min(100,c24*12 + c7*2);\n const trendScore=Math.min(100,Math.max(0,growth7)*0.55 + (emerging?25:0) + (recurring?10:0));\n const impactScore=impactWeight[g.max_impact_level]||40;\n const priorityScore=Math.round(volumeScore*0.35+trendScore*0.25+engagementScore*0.15+impactScore*0.25);\n const priority=priorityScore>=80?'P1 - HIGH':priorityScore>=55?'P2 - MEDIUM':'P3 - MONITOR';\n return {...g,growth_7d_pct:Math.round(growth7),growth_30d_pct:Math.round(growth30),trend_label:emerging?'Emerging Issue':increasing?'Increasing Complaint':recurring?'Recurring Issue':'Stable / Monitor',is_emerging:emerging,is_increasing:increasing,is_recurring:recurring,priority_score:priorityScore,priority,engagement_score:Math.round(engagementScore),volume_score:Math.round(volumeScore),impact_score:impactScore};\n});\nenriched.sort((a,b)=>b.priority_score-a.priority_score);\nconst byBrand={}; for(const g of enriched){const b=g.competitor_brand; byBrand[b]??={competitor_brand:b,complaint_count_24h:0,total_interactions_24h:0,groups:0};byBrand[b].complaint_count_24h+=Number(g.complaint_count_24h||0);byBrand[b].total_interactions_24h+=Number(g.interactions_24h||0);byBrand[b].groups++;}\nreturn [{json:{execution_id:$('Build Execution Context').first().json.execution_id,period_start:$('Build Execution Context').first().json.period_start,period_end:$('Build Execution Context').first().json.period_end,accepted_complaints_24h:Number(row.accepted_complaints_24h||0),competitors_in_scope:Number(row.competitors_in_scope||0),platforms_observed:Number(row.platforms_observed||0),groups:enriched,brand_summary:Object.values(byBrand),daily_trend:daily}}];"
+      },
+      "id": "8ebcfe6d-7de4-4f9c-be16-fc7b351c3003",
+      "name": "Analyze Daily Weekly Monthly Trends + Priority",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8410,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data=$json;\nconst map={\n 'Network / Signal':['Telkomsel','by.U','Kartu Halo','simPATI'],\n 'Pricing / Package':['by.U','simPATI','Telkomsel'],\n 'Quota':['by.U','simPATI','Telkomsel'],\n 'Billing':['Kartu Halo','Telkomsel','simPATI'],\n 'Product / Service':['Telkomsel','by.U','Kartu Halo'],\n 'Subscription / Activation':['by.U','Telkomsel'],\n 'Application / Digital Service':['Telkomsel','by.U'],\n 'Customer Service':['Telkomsel','Kartu Halo'],\n 'SIM Card':['Telkomsel','by.U','simPATI'],\n 'Promo':['by.U','simPATI','Telkomsel'],\n 'Others':['Telkomsel','by.U']\n};\nconst action={\n 'Network / Signal':'Service Improvement','Pricing / Package':'Pricing Review','Quota':'Package Improvement','Billing':'Service Improvement',\n 'Product / Service':'Product Improvement','Subscription / Activation':'Product Improvement','Application / Digital Service':'Product Improvement',\n 'Customer Service':'Service Improvement','SIM Card':'Product Improvement','Promo':'Marketing Campaign','Others':'Communication Strategy'\n};\nconst groups=data.groups.map(g=>{\n const brands=map[g.category]||map.Others;\n const impactText=(g.customer_impacts||[]).join(' ');\n const opportunityScore=Math.min(100,Math.round(g.priority_score*0.55 + Math.min(30,g.growth_7d_pct*0.15) + (brands.includes('by.U')?8:0) + (brands.includes('Telkomsel')?7:0)));\n return {...g,relevant_own_brands:brands,default_action_type:action[g.category]||'Service Improvement',opportunity_score:opportunityScore,opportunity_statement:`Peluang ${brands.join('/')} untuk memperkuat proposisi pada area ${g.category} berdasarkan keluhan ${g.competitor_brand}.`,customer_impact_evidence:impactText};\n});\nreturn [{json:{...data,groups}}];"
+      },
+      "id": "412595a7-f5f3-405d-be2c-97cabb4054fc",
+      "name": "Map Relevant Own Brand + Opportunity Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8650,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0.1, response_format: { type:'json_schema', json_schema:{name:'competitor_opportunity_recommendations',strict:true,schema:{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"recommendations\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"group_id\":{\"type\":\"integer\"},\"opportunity_statement\":{\"type\":\"string\"},\"recommended_action_type\":{\"type\":\"string\",\"enum\":[\"Pricing Review\",\"Package Improvement\",\"Product Improvement\",\"Marketing Campaign\",\"Acquisition Strategy\",\"Communication Strategy\",\"Service Improvement\"]},\"recommended_action\":{\"type\":\"string\"},\"target_own_brand\":{\"type\":\"string\"},\"rationale\":{\"type\":\"string\"},\"implementation_horizon\":{\"type\":\"string\",\"enum\":[\"Immediate\",\"Short-term\",\"Mid-term\"]}},\"required\":[\"group_id\",\"opportunity_statement\",\"recommended_action_type\",\"recommended_action\",\"target_own_brand\",\"rationale\",\"implementation_horizon\"]}}},\"required\":[\"recommendations\"]}}}, messages:[{role:'system',content:'Anda adalah product strategy dan competitive intelligence analyst untuk brand Telkomsel, by.U, Kartu Halo, dan simPATI. Untuk setiap group keluhan, berikan opportunity dan rekomendasi yang relevan. Gunakan hanya evidence dan mapping yang disediakan. Jangan mengklaim fitur/produk yang tidak ada dalam data. Pilih action type dari Pricing Review, Package Improvement, Product Improvement, Marketing Campaign, Acquisition Strategy, Communication Strategy, Service Improvement. Output JSON sesuai schema.'},{role:'user',content:JSON.stringify($json.groups.slice(0,30))}] } }}"
+      },
+      "id": "0ddeba3c-a667-4e01-a986-c6031cb300ec",
+      "name": "AI Stage 3 - Opportunity & Recommended Action",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        8890,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const raw=$json.choices?.[0]?.message?.content ?? '{}'; let a; try{a=typeof raw==='string'?JSON.parse(raw):raw;}catch(e){a={recommendations:[]};}\nconst base=$('Map Relevant Own Brand + Opportunity Score').first().json;\nconst recs=Array.isArray(a.recommendations)?a.recommendations:[];\nconst groups=base.groups.map(g=>{const r=recs.find(x=>Number(x.group_id)===Number(g.group_id))||{};return {...g,...r,recommended_action_type:r.recommended_action_type||g.default_action_type,recommended_action:r.recommended_action||'Lakukan review lebih lanjut berdasarkan bukti keluhan dan validasi internal.',target_own_brand:r.target_own_brand||g.relevant_own_brands[0],opportunity_statement:r.opportunity_statement||g.opportunity_statement,rationale:r.rationale||'Rekomendasi rule-based; perlu validasi tim terkait.'};});\nreturn [{json:{...base,groups,recommendation_source:'AI + rule fallback'}}];"
+      },
+      "id": "c58ea2c3-4401-4fc5-8327-676555b1d12d",
+      "name": "Parse AI Recommendations & Reconcile Groups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9130,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const x=$json;\nconst rows=x.groups.map(g=>({execution_id:x.execution_id,group_id:g.group_id,competitor_brand:g.competitor_brand,category:g.category,opportunity_score:g.opportunity_score,opportunity_statement:g.opportunity_statement,recommended_action_type:g.recommended_action_type,recommended_action:g.recommended_action,target_own_brand:g.target_own_brand,rationale:g.rationale,implementation_horizon:g.implementation_horizon||'Short-term',priority:g.priority,trend_label:g.trend_label}));\nreturn [{json:{...x,recommendation_rows:rows}}];"
+      },
+      "id": "d3392a72-befb-4525-b663-503e48a270fe",
+      "name": "Package Recommendations for Storage",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9370,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_recommendations (execution_id, group_id, competitor_brand, category, opportunity_score, opportunity_statement, recommended_action_type, recommended_action, target_own_brand, rationale, implementation_horizon, priority, trend_label, created_at)\nSELECT $1, x.group_id, x.competitor_brand, x.category, x.opportunity_score, x.opportunity_statement, x.recommended_action_type, x.recommended_action, x.target_own_brand, x.rationale, x.implementation_horizon, x.priority, x.trend_label, now()\nFROM jsonb_to_recordset($2::jsonb) AS x(group_id bigint, competitor_brand text, category text, opportunity_score int, opportunity_statement text, recommended_action_type text, recommended_action text, target_own_brand text, rationale text, implementation_horizon text, priority text, trend_label text)\nON CONFLICT (execution_id, group_id) DO UPDATE SET opportunity_score=EXCLUDED.opportunity_score, opportunity_statement=EXCLUDED.opportunity_statement, recommended_action_type=EXCLUDED.recommended_action_type, recommended_action=EXCLUDED.recommended_action, target_own_brand=EXCLUDED.target_own_brand, rationale=EXCLUDED.rationale, implementation_horizon=EXCLUDED.implementation_horizon, priority=EXCLUDED.priority, trend_label=EXCLUDED.trend_label;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.execution_id, JSON.stringify($json.recommendation_rows.map(({execution_id,...r})=>r)) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "2d3d4fc7-d6f1-419a-93b6-21577705efed",
+      "name": "Persist Opportunity & Recommended Actions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        9610,
+        80
+      ],
+      "onError": "stopWorkflow",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const x=$('Package Recommendations for Storage').first().json;\nconst top=x.groups.slice(0,20).map(g=>({group_id:g.group_id,brand:g.competitor_brand,category:g.category,issue:g.specific_issue,complaint_count_24h:g.complaint_count_24h,complaints_7d:g.complaints_7d,complaints_prev_7d:g.complaints_prev_7d,growth_7d_pct:g.growth_7d_pct,trend:g.trend_label,priority:g.priority,priority_score:g.priority_score,interactions_24h:g.interactions_24h,views_24h:g.views_24h,impact:g.max_impact_level,pain_points:g.pain_points,weaknesses:g.weaknesses,own_brands:g.relevant_own_brands,opportunity_score:g.opportunity_score,recommended_action_type:g.recommended_action_type,recommended_action:g.recommended_action,target_own_brand:g.target_own_brand,source_urls:g.sample_urls}));\nreturn [{json:{execution_id:x.execution_id,period_start:x.period_start,period_end:x.period_end,monitoring_period_label:$('Build Execution Context').first().json.monitoring_period_label,accepted_complaints_24h:x.accepted_complaints_24h,competitors_in_scope:x.competitors_in_scope,platforms_observed:x.platforms_observed,brand_summary:x.brand_summary,top_issues:top,group_count:x.groups.length,high_attention_count:x.groups.filter(g=>g.priority.startsWith('P1')).length,groups:x.groups}}];"
+      },
+      "id": "89a81941-fcca-4361-96a3-cb3727e78047",
+      "name": "Build Executive Summary Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9850,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 90000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { model: $env.OPENAI_MODEL || 'gpt-4o-mini', temperature: 0.1, response_format:{type:'json_schema',json_schema:{name:'competitor_monitoring_executive_report',strict:true,schema:{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"report_title\":{\"type\":\"string\"},\"executive_summary\":{\"type\":\"string\"},\"key_findings\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"competitor_highlights\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"brand\":{\"type\":\"string\"},\"complaint_count\":{\"type\":\"integer\"},\"top_issue\":{\"type\":\"string\"},\"trend\":{\"type\":\"string\"},\"engagement\":{\"type\":\"integer\"}},\"required\":[\"brand\",\"complaint_count\",\"top_issue\",\"trend\",\"engagement\"]}},\"management_implications\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"report_footnote\":{\"type\":\"string\"}},\"required\":[\"report_title\",\"executive_summary\",\"key_findings\",\"competitor_highlights\",\"management_implications\",\"report_footnote\"]}}}, messages:[{role:'system',content:'Anda menyusun executive summary competitor monitoring untuk manajemen telekomunikasi Indonesia. Gunakan angka dan bukti persis dari payload; jangan mengarang. Jelaskan complaint count, tren harian/mingguan/bulanan sesuai data, customer impact, competitor weakness, relevant own brand, opportunity, dan recommended take action. Jangan menambahkan sentiment atau risk analysis. Tulis bahasa Indonesia yang jelas, singkat namun substantif. Output JSON sesuai schema.'},{role:'user',content:JSON.stringify($json)}] } }}"
+      },
+      "id": "b2a54234-6679-447d-be4c-180210a1e158",
+      "name": "AI Stage 4 - Executive Summary Writer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        10090,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const base=$('Build Executive Summary Payload').first().json;\nconst raw=$json.choices?.[0]?.message?.content ?? '{}'; let report; try{report=typeof raw==='string'?JSON.parse(raw):raw;}catch(e){report={report_title:'Competitor Monitoring Report',executive_summary:'Ringkasan AI tidak tersedia. Gunakan rincian grup di bawah.',key_findings:[],competitor_highlights:[],management_implications:[],report_footnote:'AI summary parsing failed.'};}\nconst high=base.high_attention_count>0;\nconst lines=[];\nlines.push(`${high?'🚨 HIGH ATTENTION | ':''}COMPETITOR MONITORING REPORT`);\nlines.push(`Periode: ${base.period_start} s.d. ${base.period_end}`);\nlines.push(`Total complaint tervalidasi: ${base.accepted_complaints_24h} | Issue group aktif: ${base.group_count}`);\nlines.push(''); lines.push('EXECUTIVE SUMMARY'); lines.push(report.executive_summary||'');\nif((report.key_findings||[]).length){lines.push('');lines.push('KEY FINDINGS');report.key_findings.forEach((v,i)=>lines.push(`${i+1}. ${v}`));}\nif((report.competitor_highlights||[]).length){lines.push('');lines.push('COMPETITOR HIGHLIGHTS');report.competitor_highlights.forEach(v=>lines.push(`• ${v.brand}: ${v.complaint_count} complaint | isu: ${v.top_issue} | tren: ${v.trend} | interaksi: ${v.engagement}`));}\nif(base.top_issues.length){lines.push('');lines.push('TOP COMPLAINT & OPPORTUNITY');base.top_issues.slice(0,8).forEach((g,i)=>{lines.push(`${i+1}. [${g.priority}] ${g.brand} — ${g.category}: ${g.issue}`);lines.push(`   Complaint 24h: ${g.complaint_count_24h} | Trend 7d: ${g.growth_7d_pct}% (${g.trend}) | Interaksi: ${g.interactions_24h}`);lines.push(`   Customer impact: ${(g.pain_points||[]).slice(0,2).join('; ')||'Perlu validasi'}`);lines.push(`   Own brand: ${(g.own_brands||[]).join(', ')} | Opportunity: ${g.opportunity_score}/100`);lines.push(`   Action: ${g.recommended_action_type} — ${g.recommended_action}`);if(g.source_urls?.[0])lines.push(`   Contoh post: ${g.source_urls[0]}`);});}\nif((report.management_implications||[]).length){lines.push('');lines.push('MANAGEMENT IMPLICATIONS');report.management_implications.forEach((v,i)=>lines.push(`${i+1}. ${v}`));}\nlines.push('');lines.push(`Catatan: ${report.report_footnote||'Analisis berbasis post yang berhasil dikumpulkan dan lolos validasi.'}`);\nconst reportText=lines.join('\\n');\nreturn [{json:{...base,ai_report:report,report_text:reportText,has_high_attention:high}}];"
+      },
+      "id": "1e4d0c7a-9884-4c6e-bc91-3aa3cbc09def",
+      "name": "Parse Executive Report + Build WhatsApp Narrative",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10330,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_report_archive (execution_id, period_start, period_end, report_json, report_text, created_at) VALUES ($1,$2::timestamptz,$3::timestamptz,$4::jsonb,$5,now()) ON CONFLICT (execution_id) DO UPDATE SET report_json=EXCLUDED.report_json, report_text=EXCLUDED.report_text;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.execution_id, $json.period_start, $json.period_end, JSON.stringify({ai_report:$json.ai_report,top_issues:$json.top_issues,brand_summary:$json.brand_summary}), $json.report_text ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "4498ddc6-6021-4663-976c-67518abfbda2",
+      "name": "Archive Executive Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        10570,
+        80
+      ],
+      "onError": "stopWorkflow",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const x=$('Parse Executive Report + Build WhatsApp Narrative').first().json;\nconst text=x.report_text||'Competitor Monitoring: tidak ada report text.';\nconst max=3300; const paragraphs=text.split('\\n'); const chunks=[]; let current='';\nfor(const p of paragraphs){const candidate=current?current+'\\n'+p:p;if(candidate.length>max && current){chunks.push(current);current=p;}else current=candidate;}\nif(current)chunks.push(current);\nconst total=chunks.length;\nreturn chunks.map((body,i)=>({json:{execution_id:x.execution_id,part_index:i+1,part_count:total,message_body:`(${i+1}/${total})\\n${body}`,report_period:x.period_start+' / '+x.period_end,has_high_attention:x.has_high_attention}}));"
+      },
+      "id": "802282b6-724e-454f-9cdb-5f618ff126e8",
+      "name": "Prepare WhatsApp Report Parts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10810,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "1bd4decf-2eca-4f12-b7a4-b3ec5a994241",
+      "name": "Loop Over WhatsApp Message Parts",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        11050,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://graph.facebook.com/' + $env.WHATSAPP_GRAPH_API_VERSION + '/' + $env.WHATSAPP_PHONE_NUMBER_ID + '/messages' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.WHATSAPP_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "responseFormat": "json",
+              "neverError": false
+            }
+          }
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { messaging_product:'whatsapp', recipient_type:'individual', to:$env.WHATSAPP_TO, type:'text', text:{preview_url:false,body:$('Loop Over WhatsApp Message Parts').item.json.message_body} } }}"
+      },
+      "id": "5e692f45-452c-4898-b922-6a1ce90d7ebc",
+      "name": "Send WhatsApp Report Part",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        11290,
+        80
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_delivery_logs (execution_id, part_index, part_count, provider_message_id, recipient, api_status, message_body, created_at) VALUES ($1,$2,$3,$4,$5,'ACCEPTED',$6,now()) ON CONFLICT (provider_message_id) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Loop Over WhatsApp Message Parts').item.json.execution_id, $('Loop Over WhatsApp Message Parts').item.json.part_index, $('Loop Over WhatsApp Message Parts').item.json.part_count, $json.messages?.[0]?.id || null, $env.WHATSAPP_TO, $('Loop Over WhatsApp Message Parts').item.json.message_body ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "35d08883-e957-4ad8-a43d-0776e8903c29",
+      "name": "Log WhatsApp API Accepted",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        11530,
+        -20
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_delivery_logs (execution_id, part_index, part_count, recipient, api_status, error_detail, message_body, created_at) VALUES ($1,$2,$3,$4,'API_ERROR',$5,$6,now());",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Loop Over WhatsApp Message Parts').item.json.execution_id, $('Loop Over WhatsApp Message Parts').item.json.part_index, $('Loop Over WhatsApp Message Parts').item.json.part_count, $env.WHATSAPP_TO, JSON.stringify($json.error ?? $json), $('Loop Over WhatsApp Message Parts').item.json.message_body ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "7dd9419d-1a72-4058-b2b0-00d5760605b0",
+      "name": "Log WhatsApp API Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        11530,
+        210
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{json:{continue:true}}];"
+      },
+      "id": "0261a3bc-d126-4a6c-96f2-096caf633757",
+      "name": "Continue WhatsApp Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11770,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE cm_executions SET status=CASE WHEN EXISTS (SELECT 1 FROM cm_delivery_logs WHERE execution_id=$1 AND api_status='API_ERROR') THEN 'COMPLETED_WITH_DELIVERY_ERRORS' ELSE 'COMPLETED' END, completed_at=now(), accepted_complaints=(SELECT COUNT(*) FROM cm_posts WHERE execution_id=$1), report_archived=EXISTS(SELECT 1 FROM cm_report_archive WHERE execution_id=$1) WHERE execution_id=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.execution_id ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "9681fe30-84bf-454a-b44e-5c2edf8a37ca",
+      "name": "Mark Execution Completed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        12010,
+        80
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "competitor-monitoring-whatsapp-status",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "0105d570-37b5-49cb-a43c-071efc4f5f19",
+      "name": "WhatsApp Delivery Status Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        260,
+        620
+      ],
+      "webhookId": "c74a966b-d6d9-4e6b-b65d-38163ffb89ec"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const root=$json.body??$json; const entries=root.entry??[]; const out=[];\nfor(const e of entries){for(const c of (e.changes??[])){const statuses=c.value?.statuses??[];for(const s of statuses){out.push({json:{provider_message_id:s.id,status:String(s.status||'UNKNOWN').toUpperCase(),recipient_id:s.recipient_id??null,timestamp:s.timestamp?new Date(Number(s.timestamp)*1000).toISOString():null,errors:s.errors??[]}});}}}\nif(!out.length && root.statuses) for(const s of root.statuses) out.push({json:{provider_message_id:s.id,status:String(s.status||'UNKNOWN').toUpperCase(),recipient_id:s.recipient_id??null,timestamp:s.timestamp?new Date(Number(s.timestamp)*1000).toISOString():null,errors:s.errors??[]}});\nreturn out;"
+      },
+      "id": "493f73e9-3f10-48ad-b22c-3e3678d7a834",
+      "name": "Normalize WhatsApp Delivery Statuses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE cm_delivery_logs SET delivery_status=$2, provider_timestamp=$3::timestamptz, provider_error=$4::jsonb, updated_at=now() WHERE provider_message_id=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.provider_message_id, $json.status, $json.timestamp, JSON.stringify($json.errors ?? []) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "b00d75b1-eb46-4018-bc3c-b9e699374742",
+      "name": "Update WhatsApp Delivery Receipt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        760,
+        620
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "competitor-monitoring-review",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "ba1339c1-6a72-4700-b112-66649ad3477d",
+      "name": "Manual Review Decision Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        260,
+        840
+      ],
+      "webhookId": "0edb8dfc-5032-4d2b-979c-5133fc466c08"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const j=$json.body??$json; const decision=String(j.decision||'').toLowerCase();\nif(!j.post_key || !['approve','approved','reject','rejected'].includes(decision)) throw new Error('Payload requires post_key and decision approve/reject.');\nreturn [{json:{post_key:String(j.post_key),decision:decision.startsWith('approve')?'APPROVED':'REJECTED',reviewer:String(j.reviewer||'unknown'),review_notes:String(j.notes||''),reviewed_at:new Date().toISOString()}}];"
+      },
+      "id": "487afdfe-8897-4b06-863e-a48974b3bf7d",
+      "name": "Normalize Manual Review Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM cm_raw_posts WHERE post_key=$1 LIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.post_key ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "d2a1b110-ca48-48a8-acf7-28d0962d6c94",
+      "name": "Fetch Raw Post for Manual Review",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        760,
+        840
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r=$json; const d=$('Normalize Manual Review Decision').first().json;\nif(!r.post_key) throw new Error('Post not found for manual review: '+d.post_key);\nreturn {json:{...r,execution_id:r.execution_id,review_override:true,review_status:'APPROVED_BY_REVIEWER',reviewer:d.reviewer,review_notes:d.review_notes,reviewed_at:d.reviewed_at,manual_decision:d.decision}};"
+      },
+      "id": "644654aa-6a14-48ab-b764-6e4ae6ed8ac7",
+      "name": "Merge Manual Review with Raw Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cb1a08ad-6586-4c41-9b35-53b4e6f0a912",
+              "leftValue": "={{ $json.manual_decision === 'APPROVED' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c392390a-8ee5-4533-abe3-f098ddae3121",
+      "name": "Manual Review Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE cm_manual_review_queue SET status='REJECTED', reviewer=$2, reviewer_notes=$3, reviewed_at=now(), updated_at=now() WHERE post_key=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Normalize Manual Review Decision').first().json.post_key, $('Normalize Manual Review Decision').first().json.reviewer, $('Normalize Manual Review Decision').first().json.review_notes ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "59f2a9d1-3ff9-4d58-9cb6-03252ce871f9",
+      "name": "Mark Manual Review Rejected",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1480,
+        1000
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const j=$json; const t=(String(j.brand_hint||'')+' '+String(j.post_content||'')).toLowerCase();\nconst rules=[['AXIS',/\\baxis\\b/],['XL',/\\bxl\\b|xl\\s*axiata|xl\\s*prioritas/],['IM3',/\\bim3\\b/],['Tri',/\\btri\\s*indonesia\\b|\\bkartu\\s*3\\b|\\b3\\s*indonesia\\b/],['Smartfren',/\\bsmartfren\\b/],['Indosat',/\\bindosat\\b/]];\nlet b=null;for(const [name,re] of rules){if(re.test(t)){b=name;break;}}\nreturn {json:{...j,competitor_brand:b,is_competitor:Boolean(b),is_complaint:true,complaint_confidence:1}};"
+      },
+      "id": "f9222ca9-e05b-46a6-9d0e-cfe39b5a3a9a",
+      "name": "Rule-Based Competitor Brand - Manual Review",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0c81d20a-e029-49e9-8ee2-bf1fb01b8d3e",
+              "leftValue": "={{ $json.is_competitor }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "87c79443-1377-4cd4-9195-56f743d6c787",
+      "name": "Reviewed Post in Competitor Scope?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1720,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE cm_manual_review_queue SET status='APPROVED_OUT_OF_SCOPE', reviewer=$2, reviewer_notes=$3, reviewed_at=now(), updated_at=now() WHERE post_key=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.post_key, $json.reviewer, $json.review_notes ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "c48ece54-bc39-416e-af8d-238eeda0dfd0",
+      "name": "Mark Review Approved but Out of Scope",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1960,
+        1020
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE cm_manual_review_queue SET status='IN_PROGRESS', reviewer=$2, reviewer_notes=$3, reviewed_at=now(), updated_at=now() WHERE post_key=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.post_key, $json.reviewer, $json.review_notes ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "f9439840-fc40-47cb-8363-033212352737",
+      "name": "Mark Manual Review In Progress",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1960,
+        840
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_data_quality_events (execution_id, source_platform, validation_error, raw_payload, created_at) VALUES ($1,'APIFY_START',$2,$3::jsonb,now()); UPDATE cm_executions SET status='SCRAPE_FAILED',error_detail=$2,completed_at=now() WHERE execution_id=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.execution_id, JSON.stringify($json.error ?? $json), JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "8082da3e-a404-4e7b-8818-161df3568f7b",
+      "name": "Log Apify Start Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1690,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_data_quality_events (execution_id, source_platform, validation_error, raw_payload, created_at) VALUES ($1,'APIFY_POLL',$2,$3::jsonb,now()); UPDATE cm_executions SET status='SCRAPE_FAILED',error_detail=$2,completed_at=now() WHERE execution_id=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.execution_id, JSON.stringify($json.error ?? $json), JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "91a58d25-2064-4959-bb00-4542695b1ff8",
+      "name": "Log Apify Poll Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2160,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_data_quality_events (execution_id, source_platform, validation_error, raw_payload, created_at) VALUES ($1,'APIFY_DATASET',$2,$3::jsonb,now()); UPDATE cm_executions SET status='SCRAPE_FAILED',error_detail=$2,completed_at=now() WHERE execution_id=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.execution_id, JSON.stringify($json.error ?? $json), JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "0f374b3c-d41f-4530-9126-5cb26af0e7b0",
+      "name": "Log Apify Dataset Fetch Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        3120,
+        520
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_data_quality_events (execution_id, source_platform, validation_error, raw_payload, created_at) VALUES ($1,'APIFY_RUN',$2,$3::jsonb,now()); UPDATE cm_executions SET status='SCRAPE_FAILED', error_detail=$2, completed_at=now() WHERE execution_id=$1;",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $json.execution_id, 'Apify status: '+$json.apify_status+'; polls: '+$json.poll_count, JSON.stringify($json.apify_run ?? {}) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "cc2681b1-87e0-4b00-981b-0b0d6d86581a",
+      "name": "Log Apify Terminal Failure or Timeout",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        2860,
+        390
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {json:$('Rule-Based Competitor Brand - Manual Review').item.json};"
+      },
+      "id": "777b1e8b-f475-4f52-a3e8-6a4c4ea1f888",
+      "name": "Restore Approved Review Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "44a9b1c4-1430-4779-90d6-677ade659c5e",
+              "leftValue": "={{ Array.isArray($json.embedding) && $json.embedding.length === 1536 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "72286962-2482-46e8-9508-b63141f1d891",
+      "name": "Embedding Vector Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7210,
+        270
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO cm_data_quality_events (execution_id, post_key, source_platform, validation_error, raw_payload, created_at) VALUES ($1,$2,'OPENAI',$3,$4::jsonb,now());",
+        "options": {
+          "queryReplacement": "={{ JSON.stringify([ $('Build Execution Context').first().json.execution_id, $json.post_key ?? null, String($json.error?.message ?? $json.message ?? 'OpenAI request or embedding validation failed'), JSON.stringify($json) ]) }}",
+          "connectionTimeout": 30
+        }
+      },
+      "id": "567f4b63-aa0d-43ca-b6ac-611865a7d5ed",
+      "name": "Log OpenAI Processing Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        7450,
+        430
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "content": "## Setup required\n1. Run `competitor_monitoring_schema.sql` on PostgreSQL with pgvector enabled.\n2. Assign one PostgreSQL credential to every Postgres node.\n3. Set environment variables for Apify, OpenAI, WhatsApp Cloud API and model names.\n4. Configure your chosen Apify Actor input schema in `Build Apify Search Matrix` / `Start Apify Actor - Async`.\n5. Set Meta webhook callbacks for WhatsApp status receipts.\n6. Import and test with Manual Run before activating schedule.",
+        "height": 260,
+        "width": 420,
+        "color": 5
+      },
+      "id": "1eab01f6-d4ad-43f9-96f0-3f96a1ca3498",
+      "name": "README - Configure credentials and database",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        260,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Decision controls\n• Competitor scope: XL, AXIS, IM3, Tri, Smartfren, Indosat\n• Exclusions: questions, information, praise, promotion and irrelevant content\n• Complaint confidence threshold: 0.80 (configurable in Build Execution Context)\n• Similar-issue clustering: OpenAI embeddings + pgvector cosine distance threshold in SQL function\n• Trends: 24h report with 7/30/90 day history",
+        "height": 230,
+        "width": 420,
+        "color": 4
+      },
+      "id": "386edcc9-8866-4e77-ab33-13bab2c76933",
+      "name": "README - Decision controls",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        4810,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Reporting and reliability\n• Engagement = Likes + Replies + Reposts + Shares + Quotes; views are reported separately.\n• Issue analysis includes impact, pain point, competitor weakness, own-brand mapping, opportunity score and recommended action.\n• WhatsApp messages are chunked and logged; provider callbacks update sent/delivered/read/failed states.\n• Low-confidence posts enter manual review; approved posts can be reprocessed through the review webhook.",
+        "height": 250,
+        "width": 450,
+        "color": 6
+      },
+      "id": "81db6e36-6d29-4b23-b484-31c31c6cb70b",
+      "name": "README - Reporting and reliability",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        9850,
+        -260
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Schedule - 08:00 WIB": {
+      "main": [
+        [
+          {
+            "node": "Build Execution Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Run": {
+      "main": [
+        [
+          {
+            "node": "Build Execution Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Public Social Data Ingestion Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Execution Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Execution Context": {
+      "main": [
+        [
+          {
+            "node": "Insert Execution Started",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Execution Started": {
+      "main": [
+        [
+          {
+            "node": "Restore Execution Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Execution Context": {
+      "main": [
+        [
+          {
+            "node": "Direct Ingestion?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Direct Ingestion?": {
+      "main": [
+        [
+          {
+            "node": "Explode Direct Input Posts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Apify Search Matrix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Explode Direct Input Posts": {
+      "main": [
+        [
+          {
+            "node": "Normalize Canonical Post Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Apify Search Matrix": {
+      "main": [
+        [
+          {
+            "node": "Start Apify Actor - Async",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Apify Actor - Async": {
+      "main": [
+        [
+          {
+            "node": "Initialize Apify Poll State",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Apify Start Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Initialize Apify Poll State": {
+      "main": [
+        [
+          {
+            "node": "Get Apify Run Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Apify Run Status": {
+      "main": [
+        [
+          {
+            "node": "Normalize Apify Run Status",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Apify Poll Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Apify Run Status": {
+      "main": [
+        [
+          {
+            "node": "Apify Run Terminal?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify Run Terminal?": {
+      "main": [
+        [
+          {
+            "node": "Apify Run Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Apify Poll Limit Reached?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify Run Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Fetch Apify Dataset Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Apify Terminal Failure or Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apify Poll Limit Reached?": {
+      "main": [
+        [
+          {
+            "node": "Log Apify Terminal Failure or Timeout",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 15 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 15 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Get Apify Run Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Apify Dataset Items": {
+      "main": [
+        [
+          {
+            "node": "Normalize Canonical Post Schema",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Apify Dataset Fetch Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Canonical Post Schema": {
+      "main": [
+        [
+          {
+            "node": "Post Schema Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Schema Valid?": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Posts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Data Quality Exception",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Posts": {
+      "main": [
+        [
+          {
+            "node": "Read Group Aggregates & 90-Day History",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upsert Raw Post + Deduplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Raw Post + Deduplicate": {
+      "main": [
+        [
+          {
+            "node": "Restore Raw Post Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Raw Post Context": {
+      "main": [
+        [
+          {
+            "node": "Rule-Based Competitor Brand Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rule-Based Competitor Brand Classification": {
+      "main": [
+        [
+          {
+            "node": "Is Competitor Complaint Scope?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Competitor Complaint Scope?": {
+      "main": [
+        [
+          {
+            "node": "AI Stage 1 - Complaint Gate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Excluded - Non Competitor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Stage 1 - Complaint Gate": {
+      "main": [
+        [
+          {
+            "node": "Parse Complaint Gate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log OpenAI Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Complaint Gate": {
+      "main": [
+        [
+          {
+            "node": "Is Customer Complaint?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Customer Complaint?": {
+      "main": [
+        [
+          {
+            "node": "Build Detailed Classification Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Excluded - Non Complaint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Detailed Classification Prompt": {
+      "main": [
+        [
+          {
+            "node": "AI Stage 2 - Complaint Taxonomy & Customer Impact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Stage 2 - Complaint Taxonomy & Customer Impact": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate Detailed Classification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log OpenAI Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate Detailed Classification": {
+      "main": [
+        [
+          {
+            "node": "Confidence Meets Auto Processing Threshold?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confidence Meets Auto Processing Threshold?": {
+      "main": [
+        [
+          {
+            "node": "Calculate Engagement & Customer Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Low Confidence to Manual Review Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Engagement & Customer Metrics": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Semantic Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Semantic Embedding": {
+      "main": [
+        [
+          {
+            "node": "Parse Embedding & Restore Complaint Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log OpenAI Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Embedding & Restore Complaint Context": {
+      "main": [
+        [
+          {
+            "node": "Embedding Vector Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embedding Vector Valid?": {
+      "main": [
+        [
+          {
+            "node": "Persist Classified Complaint",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log OpenAI Processing Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log OpenAI Processing Error": {
+      "main": [
+        [
+          {
+            "node": "Continue Post Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Classified Complaint": {
+      "main": [
+        [
+          {
+            "node": "Assign Semantic Issue Group - pgvector",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assign Semantic Issue Group - pgvector": {
+      "main": [
+        [
+          {
+            "node": "Restore Semantic Group Assignment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Semantic Group Assignment": {
+      "main": [
+        [
+          {
+            "node": "Continue Post Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Excluded - Non Competitor": {
+      "main": [
+        [
+          {
+            "node": "Continue Post Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Excluded - Non Complaint": {
+      "main": [
+        [
+          {
+            "node": "Continue Post Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Low Confidence to Manual Review Queue": {
+      "main": [
+        [
+          {
+            "node": "Continue Post Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue Post Batch": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Posts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Group Aggregates & 90-Day History": {
+      "main": [
+        [
+          {
+            "node": "Analyze Daily Weekly Monthly Trends + Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Daily Weekly Monthly Trends + Priority": {
+      "main": [
+        [
+          {
+            "node": "Map Relevant Own Brand + Opportunity Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Relevant Own Brand + Opportunity Score": {
+      "main": [
+        [
+          {
+            "node": "AI Stage 3 - Opportunity & Recommended Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Stage 3 - Opportunity & Recommended Action": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Recommendations & Reconcile Groups",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse AI Recommendations & Reconcile Groups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Recommendations & Reconcile Groups": {
+      "main": [
+        [
+          {
+            "node": "Package Recommendations for Storage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Package Recommendations for Storage": {
+      "main": [
+        [
+          {
+            "node": "Persist Opportunity & Recommended Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Opportunity & Recommended Actions": {
+      "main": [
+        [
+          {
+            "node": "Build Executive Summary Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Executive Summary Payload": {
+      "main": [
+        [
+          {
+            "node": "AI Stage 4 - Executive Summary Writer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Stage 4 - Executive Summary Writer": {
+      "main": [
+        [
+          {
+            "node": "Parse Executive Report + Build WhatsApp Narrative",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse Executive Report + Build WhatsApp Narrative",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Executive Report + Build WhatsApp Narrative": {
+      "main": [
+        [
+          {
+            "node": "Archive Executive Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Archive Executive Report": {
+      "main": [
+        [
+          {
+            "node": "Prepare WhatsApp Report Parts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare WhatsApp Report Parts": {
+      "main": [
+        [
+          {
+            "node": "Loop Over WhatsApp Message Parts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over WhatsApp Message Parts": {
+      "main": [
+        [
+          {
+            "node": "Mark Execution Completed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send WhatsApp Report Part",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Report Part": {
+      "main": [
+        [
+          {
+            "node": "Log WhatsApp API Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log WhatsApp API Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log WhatsApp API Accepted": {
+      "main": [
+        [
+          {
+            "node": "Continue WhatsApp Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log WhatsApp API Error": {
+      "main": [
+        [
+          {
+            "node": "Continue WhatsApp Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue WhatsApp Batch": {
+      "main": [
+        [
+          {
+            "node": "Loop Over WhatsApp Message Parts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp Delivery Status Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize WhatsApp Delivery Statuses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize WhatsApp Delivery Statuses": {
+      "main": [
+        [
+          {
+            "node": "Update WhatsApp Delivery Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Review Decision Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Manual Review Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Manual Review Decision": {
+      "main": [
+        [
+          {
+            "node": "Fetch Raw Post for Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Raw Post for Manual Review": {
+      "main": [
+        [
+          {
+            "node": "Merge Manual Review with Raw Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Manual Review with Raw Post": {
+      "main": [
+        [
+          {
+            "node": "Manual Review Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Review Approved?": {
+      "main": [
+        [
+          {
+            "node": "Rule-Based Competitor Brand - Manual Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Manual Review Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rule-Based Competitor Brand - Manual Review": {
+      "main": [
+        [
+          {
+            "node": "Reviewed Post in Competitor Scope?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reviewed Post in Competitor Scope?": {
+      "main": [
+        [
+          {
+            "node": "Mark Manual Review In Progress",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Review Approved but Out of Scope",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Manual Review In Progress": {
+      "main": [
+        [
+          {
+            "node": "Restore Approved Review Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Approved Review Context": {
+      "main": [
+        [
+          {
+            "node": "Build Detailed Classification Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "executionTimeout": 3600
+  },
+  "active": false,
+  "versionId": "3cb90ec1-fc7b-4f94-ac00-a22da4c724a1",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
